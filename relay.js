@@ -22,11 +22,6 @@
 //                      {"t":"peer_away","id":2}  {"t":"peer_back","id":2,"name":"Bo"}   (v2) lost / back
 //                      {"t":"closed","why":"..."}           the host left: the room is gone
 //                      {"t":"error","why":"..."}
-//   global chat (the title screen's one room for everyone; a chat socket joins no game room):
-//     client -> relay  {"t":"gchat_hello","name":"Ann"}   {"t":"gchat","text":"<at most 120 characters>"}
-//     relay -> client  {"t":"gchat_history","msgs":[{"name":..,"text":..}, ...]}   after the hello
-//                      {"t":"gchat","name":"Ann","text":"..."}   every message, the sender's own included
-//                      {"t":"gchat_note","text":"..."}           the relay's own word (slow down, full)
 //   v2 rooms: a player whose connection drops (without "leave") keeps their seat for REJOIN_MS, the
 //   host's too. If the relay itself restarted, the host's rejoin re-opens its room under the same code.
 //   binary frames: game data. client -> relay: [to (1 byte, 0 = everyone else)] + payload
@@ -68,17 +63,11 @@ const SEND_BUF_MAX     = num('SEND_BUF_MAX', 16 << 20);  // kill a client whose 
 const MAX_FRAGMENTS    = num('MAX_FRAGMENTS', 256);     // continuation frames per message
 const HANDSHAKE_MS     = num('HANDSHAKE_MS', 10000);    // time allowed to complete the HTTP upgrade
 const TRUST_PROXY      = /^(1|true|yes)$/i.test(process.env.TRUST_PROXY || '');   // read X-Forwarded-For
-const GCHAT_MAX        = num('GCHAT_MAX', 2000);       // sockets in the global chat
-const GCHAT_KEEP       = num('GCHAT_KEEP', 40);        // recent lines sent to someone coming in
-const GCHAT_GAP_MS     = num('GCHAT_GAP_MS', 900);     // one line a second per player
-const GCHAT_LEN        = 120;
 const ALLOWED_ORIGINS  = (process.env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean);
 
 const rooms = new Map();              // code -> {code, host, peers: Map id -> conn, locked, next, ip}
 const conns = new Set();              // all live connections
 const perIp = new Map();              // ip -> {conns, rooms}
-const gchat = new Set();              // the global chat's sockets
-const gchatLog = [];                  // its last GCHAT_KEEP lines, {name, text}
 
 function log(...a) { console.log(new Date().toISOString(), ...a); }
 
@@ -116,9 +105,7 @@ class Conn {
     this.closed = false;
     this.ctrlB = bucket(CTRL_RATE, CTRL_BURST);
     this.dataB = bucket(DATA_BYTES_PER_S, DATA_BURST);
-    this.gchat = false;                    // in the global chat (then it needs no game room)
-    this.gchatAt = 0;                      // when it last said something there
-    this.grace = setTimeout(() => { if (!this.room && !this.gchat) this.kill(1008); }, JOIN_GRACE_MS);
+    this.grace = setTimeout(() => { if (!this.room) this.kill(1008); }, JOIN_GRACE_MS);
     sock.setNoDelay(true);
     sock.on('data', (d) => this.onData(d));
     sock.on('drain', () => { if (this.sock.writableLength <= SEND_BUF_MAX) { /* caught up */ } });
@@ -201,7 +188,6 @@ class Conn {
     this.closed = true;
     clearTimeout(this.grace);
     goAway(this);
-    gchat.delete(this);
     conns.delete(this);
     const s = perIp.get(this.ip);
     if (s) { s.conns--; ipDrop(this.ip); }
@@ -295,31 +281,8 @@ function control(c, m) {
     case 'leave':
       leaveRoom(c);
       c.room = null;
-      if (!c.closed) c.grace = setTimeout(() => { if (!c.room && !c.gchat) c.kill(1008); }, JOIN_GRACE_MS);
+      if (!c.closed) c.grace = setTimeout(() => { if (!c.room) c.kill(1008); }, JOIN_GRACE_MS);
       return;
-    case 'gchat_hello': {
-      if (c.gchat) return;
-      if (gchat.size >= GCHAT_MAX) return c.json({ t: 'gchat_note', text: 'The chat is full. Try again soon.' });
-      c.gchat = true;
-      c.gname = cleanName(m.name);
-      clearTimeout(c.grace);
-      gchat.add(c);
-      return c.json({ t: 'gchat_history', msgs: gchatLog });
-    }
-    case 'gchat': {
-      if (!c.gchat) return;
-      const now = Date.now();
-      if (now - c.gchatAt < GCHAT_GAP_MS) return c.json({ t: 'gchat_note', text: 'Slow down a little.' });
-      const text = String(m.text || '').replace(/[ -]/g, ' ').trim().slice(0, GCHAT_LEN);
-      if (!text) return;
-      c.gchatAt = now;
-      const line = { name: c.gname, text };
-      gchatLog.push(line);
-      if (gchatLog.length > GCHAT_KEEP) gchatLog.shift();
-      const out = { t: 'gchat', name: line.name, text };
-      for (const p of gchat) p.json(out);
-      return;
-    }
     default:
       return c.json({ t: 'error', why: 'unknown message' });
   }
