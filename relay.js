@@ -64,7 +64,6 @@ const MAX_FRAGMENTS    = num('MAX_FRAGMENTS', 256);     // continuation frames p
 const HANDSHAKE_MS     = num('HANDSHAKE_MS', 10000);    // time allowed to complete the HTTP upgrade
 const TRUST_PROXY      = /^(1|true|yes)$/i.test(process.env.TRUST_PROXY || '');   // read X-Forwarded-For
 const ALLOWED_ORIGINS  = (process.env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean);
-const DISCORD_INVITE   = (process.env.DISCORD_INVITE || 'https://discord.gg/VTysadYzpe').trim();   // served at GET /invite
 
 const rooms = new Map();              // code -> {code, host, peers: Map id -> conn, locked, next, ip}
 const conns = new Set();              // all live connections
@@ -429,13 +428,6 @@ function clientIp(req, sock) {
 }
 
 const server = http.createServer((req, res) => {
-  // GET /invite: the Discord invite the title screen's Join Discord sign opens (change it with DISCORD_INVITE,
-  // no new game build needed)
-  if ((req.url || '').split('?')[0] === '/invite') {
-    res.writeHead(200, { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': 'no-cache' });
-    res.end(JSON.stringify({ url: DISCORD_INVITE }));
-    return;
-  }
   // plain HTTP: a health check for hosting services
   res.writeHead(200, { 'content-type': 'text/plain' });
   res.end(`tempest relay ok, ${rooms.size} rooms\n`);
